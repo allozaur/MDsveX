@@ -32,7 +32,7 @@ import {
 	COMMA,
 } from './constants.js';
 
-import type { ParseOptions, SyntaxOptions } from './types.js';
+import type { ParseOptions, ParserSyntaxOptions } from './types.js';
 import type {
 	PluginData,
 	PluginDocument,
@@ -55,7 +55,13 @@ import { TreeBuilder } from './tree_builder.js';
 import { PluginDispatcher, has_directive_handlers } from './plugin_dispatch.js';
 import { SourceTextSource } from './node_view.js';
 import { is_unicode_punctuation } from './unicode_punctuation.js';
-export type { ParseOptions, ParseResult, SyntaxOptions } from './types.js';
+export type {
+	MarkdownFlavor,
+	ParseOptions,
+	ParseResult,
+	ParserSyntaxOptions,
+	SyntaxOptions,
+} from './types.js';
 export type {
 	ParsePlugin,
 	PluginContext,
@@ -251,6 +257,8 @@ const BM_BLOCK_STAR = 9;
 
 const ID_KIND_MASK = 0x7f;
 const ID_CLOSED = 0x80;
+// gfm: a strong the two underscores opened, without it two asterisks did
+const ID_UNDERSCORE = 0x100;
 // sixteen entries is 64 bytes, the largest typed array v8 keeps on heap
 const ID_MIN_CAPACITY = 16;
 const ID_POOL_CAP = 1 << 16;
@@ -413,6 +421,8 @@ MARK[TILDE] = 1;
 const BLOCK_START = new Uint8Array(128);
 for (const char of '|!') BLOCK_START[char.charCodeAt(0)] = 1;
 for (const char of '#`*-_<>{:+0123456789[') BLOCK_START[char.charCodeAt(0)] = 3;
+// with gfm three tildes open a fence and a line of `$$` a block of math, both may end a paragraph
+for (const char of '~$') BLOCK_START[char.charCodeAt(0)] = 3;
 
 // a line goes on with a footnote definition when it is indented this far past where the definition starts
 const NOTE_INDENT = 4;
@@ -1296,8 +1306,21 @@ export class PFMParser {
 
 	// syntax options, set_options writes every one
 	private unwrap_images: boolean = false;
+	private gfm: boolean = false;
+	// html off: a tag is text, math off: a dollar is text
+	private no_html: boolean = false;
+	private filled: number[] | null = null;
+	private no_math: boolean = false;
+	// the char of the open fence, with gfm a tilde fence and a block of math between two lines of `$$` are fences too
+	private fence_mark: number = BACKTICK;
+	private fence_mark_str: string = '`';
+	private fence_min: number = 3;
 
-	constructor(emitter: Emitter, tab_size: number = 2, options?: SyntaxOptions) {
+	constructor(
+		emitter: Emitter,
+		tab_size: number = 2,
+		options?: ParserSyntaxOptions
+	) {
 		this.out = emitter;
 		this.errors = EMPTY_ERRORS;
 		this.tab_size = tab_size;
@@ -1306,9 +1329,12 @@ export class PFMParser {
 	}
 
 	/** the syntax options for the documents that follow, one left out is off again */
-	set_options(options?: SyntaxOptions): void {
+	set_options(options?: ParserSyntaxOptions): void {
 		this.unwrap_images =
 			options !== undefined && options.unwrap_images === true;
+		this.gfm = options !== undefined && options.flavor === 'gfm';
+		this.no_html = options !== undefined && options.raw_html === false;
+		this.no_math = options !== undefined && options.math_syntax === false;
 	}
 
 	/**
@@ -1973,6 +1999,7 @@ export class PFMParser {
 		if (this.wait_chunks.length !== 0) this.wait_chunks.length = 0;
 		if (this.ref_map.size !== 0) this.ref_map.clear();
 		this.ref_waiting = null;
+		this.filled = null;
 		if (this.html_tag_stack.length !== 0) this.html_tag_stack = [];
 		this.svelte_block_tag = '';
 		if (this.svelte_block_stack.length !== 0)
@@ -2075,6 +2102,7 @@ export class PFMParser {
 		this.imports_allowed = true;
 		if (this.ref_map.size !== 0) this.ref_map.clear();
 		this.ref_waiting = null;
+		this.filled = null;
 		this.link_text_start = 0;
 		if (this.directive_colon_counts.length !== 0) {
 			this.directive_colon_counts = NO_STACK;
@@ -2635,8 +2663,10 @@ export class PFMParser {
 		const base = this.source_base;
 		const length = this.source_end;
 		let p = pos + 1;
+		if (this.no_math) return 0;
 		if (p >= length) return this.finished ? 0 : -1;
-		if (char_code_at.call(source, p - base) !== BACKTICK) return 0;
+		if (char_code_at.call(source, p - base) !== BACKTICK)
+			return this.gfm ? this.gfm_math_scan(pos) : 0;
 		let ticks = 1;
 		if (char_code_at.call(source, p + 1 - base) === BACKTICK) {
 			if (char_code_at.call(source, p + 2 - base) === BACKTICK) return 0;
@@ -2691,6 +2721,79 @@ export class PFMParser {
 		math_vs = vs;
 		math_ve = ve;
 		math_end = after + 1;
+		return 1;
+	}
+
+	/**
+	 * gfm: inline math between one or two dollars on one line, `$x$` and `$$x$$`
+	 * the LaTeX starts and ends with a char that is no whitespace, and no digit follows a single closing dollar, so `$5 and $10` is text
+	 * sets what math_scan sets and returns what it returns
+	 */
+	private gfm_math_scan(pos: number): number {
+		const source = this.source;
+		const base = this.source_base;
+		const length = this.source_end;
+		const run = char_code_at.call(source, pos + 1 - base) === DOLLAR ? 2 : 1;
+		const start = pos + run;
+		if (start >= length) return this.finished ? 0 : -1;
+		const first = char_code_at.call(source, start - base);
+		// two dollars are no price, so their LaTeX may have spaces around it
+		if (
+			first === DOLLAR ||
+			first === LINEFEED ||
+			(run === 1 && (classify(first) & CharMask.whitespace) !== 0)
+		)
+			return 0;
+		// an amount of money: a number, a space and a word, so a feed does not wait for a closing dollar
+		if (run === 1 && first >= 48 && first <= 57) {
+			let q = start;
+			let c = first;
+			while ((c >= 48 && c <= 57) || c === 46 || c === 44)
+				c = char_code_at.call(source, ++q - base);
+			if (c === SPACE) {
+				if (q + 1 >= length && !this.finished) return -1;
+				c = char_code_at.call(source, q + 1 - base) | 32;
+				if (c >= 97 && c <= 122) return 0;
+			}
+		}
+		const cell = this.in_table;
+		let p = start;
+		for (;;) {
+			if (p >= length) return this.finished ? 0 : -1;
+			const ch = char_code_at.call(source, p - base);
+			if (ch === LINEFEED) return 0;
+			if (ch === BACKSLASH) {
+				p += 2;
+				continue;
+			}
+			if (ch === PIPE && cell) return 0;
+			if (ch !== DOLLAR) {
+				p++;
+				continue;
+			}
+			let close = 1;
+			while (char_code_at.call(source, p + close - base) === DOLLAR) close++;
+			if (p + close >= length && !this.finished) return -1;
+			const after = char_code_at.call(source, p + close - base);
+			if (
+				close === run &&
+				(run === 2 ||
+					((classify(char_code_at.call(source, p - 1 - base)) &
+						CharMask.whitespace) ===
+						0 &&
+						!(after >= 48 && after <= 57)))
+			)
+				break;
+			p += close;
+		}
+		let vs = start;
+		let ve = p;
+		while (vs < ve && char_code_at.call(source, vs - base) === SPACE) vs++;
+		while (ve > vs && char_code_at.call(source, ve - 1 - base) === SPACE) ve--;
+		if (vs === ve) return 0;
+		math_vs = vs;
+		math_ve = ve;
+		math_end = p + run;
 		return 1;
 	}
 
@@ -3637,6 +3740,115 @@ export class PFMParser {
 		return classify(code);
 	}
 
+	/** gfm: the char at the cursor is text, where pfm reads a mark, an expression or a directive */
+	private literal_char(current_node: number, count: number = 1): void {
+		const t_id = this.emit_open(NodeKind.text, this.cursor, current_node);
+		this.out.set_value_start(t_id, this.cursor);
+		this.node_stack.push(t_id);
+		this.states.push(StateKind.text);
+		this.cursor += count;
+	}
+
+	/**
+	 * whether a run of mark opens a node between these two classes
+	 * gfm lets an asterisk open inside a word, as in `5*x*`
+	 */
+	private run_opens(mark: number, prev: number, next: number): boolean {
+		if (this.gfm && mark === ASTERISK) {
+			return (
+				(next & CharMask.whitespace) === 0 &&
+				((next & CharMask.word) !== 0 ||
+					(prev & (CharMask.whitespace | CharMask.punctuation)) !== 0)
+			);
+		}
+		return (
+			(prev & (CharMask.whitespace | CharMask.punctuation)) !== 0 &&
+			(next & (CharMask.word | CharMask.punctuation)) !== 0
+		);
+	}
+
+	/** whether a run of mark closes a node between these two classes, gfm lets an asterisk close inside a word */
+	private run_closes(mark: number, prev: number, next: number): boolean {
+		if (this.gfm && mark === ASTERISK) {
+			return (
+				(prev & CharMask.whitespace) === 0 &&
+				((prev & CharMask.word) !== 0 ||
+					(next & (CharMask.whitespace | CharMask.punctuation)) !== 0)
+			);
+		}
+		return (
+			(prev & (CharMask.word | CharMask.punctuation)) !== 0 &&
+			(next & (CharMask.whitespace | CharMask.punctuation)) !== 0
+		);
+	}
+
+	/**
+	 * whether a pair of mark closes the node it opened
+	 * gfm: two asterisks close an open strong after any char that is no whitespace, so `**Note:**text` is strong,
+	 * which CommonMark does not read and models write, mostly in text with no spaces between words
+	 */
+	private pair_closes(mark: number, prev: number, next: number): boolean {
+		if (this.gfm && mark === ASTERISK)
+			return (prev & CharMask.whitespace) === 0;
+		return this.run_closes(mark, prev, next);
+	}
+
+	/** the char whose pair delimits the node of a strikethrough state, with gfm a strong has that state too */
+	private pair_mark(id: number): number {
+		if (!this.gfm || this.kind_of(id) === NodeKind.strikethrough) return TILDE;
+		return (this.id_info[id] & ID_UNDERSCORE) !== 0 ? UNDERSCORE : ASTERISK;
+	}
+
+	/**
+	 * gfm: two asterisks or two underscores at the cursor delimit a strong, which runs in the
+	 * strikethrough state as the other mark of two chars does
+	 * @returns 1 when the pair was read, 0 when the cursor is at a single mark, -1 while a feed has not shown the char after the pair
+	 */
+	private gfm_pair(mark: number, current_node: number): number {
+		const c = this.cursor;
+		const length = this.source_end;
+		if (
+			c + 1 >= length ||
+			char_code_at.call(this.source, c + 1 - this.source_base) !== mark
+		)
+			return 0;
+		if (!this.finished && c + 2 >= length) return -1;
+		const states = this.states;
+		const parent = states[states.length - 2];
+		const prev = this.prev_class();
+		// the first of three marks closes the emphasis inside a strong, `***a***`
+		if (
+			parent ===
+				(mark === ASTERISK ? StateKind.strong_emphasis : StateKind.emphasis) &&
+			this.run_closes(mark, prev, CharMask.punctuation)
+		)
+			return 0;
+		const after = this.after_tildes_class();
+		if (
+			parent === StateKind.strikethrough &&
+			this.pair_mark(current_node) === mark &&
+			this.pair_closes(mark, prev, after)
+		) {
+			states.pop();
+			return 1;
+		}
+		if (!this.run_opens(mark, prev, after)) {
+			this.literal_char(current_node, 2);
+			return 1;
+		}
+		const n_id = this.emit_open_pending(
+			NodeKind.strong_emphasis,
+			c,
+			current_node
+		);
+		if (mark === UNDERSCORE) this.id_info[n_id] |= ID_UNDERSCORE;
+		this.out.set_value_start(n_id, c + 2);
+		this.node_stack.push(n_id);
+		states.push(StateKind.strikethrough);
+		this.chomp(2);
+		return 1;
+	}
+
 	private next_class(): number {
 		const c = this.cursor;
 		if (c === this.class_floor && this.inline_range_parse) {
@@ -3782,9 +3994,13 @@ export class PFMParser {
 				// plus is only ever a list marker - no thematic break ambiguity.
 				if (!this.plus_marker_pending(p)) return true;
 				break;
+			case TILDE:
+			case DOLLAR:
+				if (!this.gfm || this.gfm_fence(ch, p) >= 0) return true;
+				break;
 			case COLON:
 				// a second colon opens or closes a directive, any other char is text
-				if (p + 1 < length) return true;
+				if (this.gfm || p + 1 < length) return true;
 				break;
 			case OPEN_SQUARE_BRACKET:
 				// only a footnote definition ends a paragraph
@@ -3792,6 +4008,7 @@ export class PFMParser {
 					return true;
 				break;
 			case OPEN_BRACE:
+				if (this.gfm) return true;
 				if (p + 1 < length) {
 					const next = char_code_at.call(source, p + 1 - base);
 					// a block opens with a letter after its #, a branch or close token needs an open block
@@ -4441,7 +4658,8 @@ export class PFMParser {
 	private item_para(item_id: number): void {
 		const c = char_code_at.call(this.source, this.cursor - this.source_base);
 		if (!(c >= 128 || ((c | 32) >= 97 && (c | 32) <= 122))) {
-			if (c === ASTERISK && this.finished) this.item_strong(item_id);
+			if (c === ASTERISK && this.finished && !this.gfm)
+				this.item_strong(item_id);
 			return;
 		}
 		if (!this.finished) {
@@ -6915,6 +7133,16 @@ export class PFMParser {
 		return p;
 	}
 
+	/**
+	 * the references a definition filled since the last call, null for none
+	 * a block that was drawn before its definition came holds one and has to be drawn again
+	 */
+	take_filled_references(): number[] | null {
+		const filled = this.filled;
+		this.filled = null;
+		return filled;
+	}
+
 	/** the references that were read before this definition get its url and title */
 	private fill_references(
 		waiting: Map<string, number[]>,
@@ -6928,6 +7156,8 @@ export class PFMParser {
 		if (waiting.size === 0) this.ref_waiting = null;
 		for (let i = 0; i < ids.length; i++) {
 			const id = ids[i];
+			if (this.filled === null) this.filled = [id];
+			else this.filled.push(id);
 			this.out.attr(
 				id,
 				this.kind_of(id) === NodeKind.image ? 'src' : 'href',
@@ -7754,8 +7984,7 @@ export class PFMParser {
 					}
 					if (
 						code === ASTERISK &&
-						this.prev_class() & (CharMask.word | CharMask.punctuation) &&
-						this.next_class() & (CharMask.whitespace | CharMask.punctuation)
+						this.run_closes(ASTERISK, this.prev_class(), this.next_class())
 					) {
 						const n_id = this.node_stack[this.node_stack.length - 1];
 
@@ -7763,6 +7992,7 @@ export class PFMParser {
 						// detect empty by checking if cursor is at value_start (nothing consumed).
 						if (!this.emphasis_has_content) {
 							if (
+								!this.gfm &&
 								this.open_inner_doubled(
 									n_id,
 									NodeKind.strong_emphasis,
@@ -7926,23 +8156,26 @@ export class PFMParser {
 						case ASTERISK: {
 							// need to see the next char for flanking check
 							if (!this.finished && this.cursor + 1 >= length) break main_loop;
+							if (this.gfm) {
+								const pair = this.gfm_pair(ASTERISK, current_node);
+								if (pair < 0) break main_loop;
+								if (pair > 0) continue;
+							}
 							// after a mustache or code span inline stays on top, pop it so the parent sees its closer
 							if (
 								this.states[this.states.length - 2] ===
 									StateKind.strong_emphasis &&
-								this.prev_class() & (CharMask.word | CharMask.punctuation) &&
-								this.next_class() & (CharMask.whitespace | CharMask.punctuation)
+								this.run_closes(ASTERISK, this.prev_class(), this.next_class())
 							) {
 								this.states.pop();
 								continue;
 							}
 							if (
-								this.prev_class() &
-									(CharMask.whitespace | CharMask.punctuation) &&
-								this.next_class() & (CharMask.word | CharMask.punctuation)
+								this.run_opens(ASTERISK, this.prev_class(), this.next_class())
 							) {
+								// gfm: one asterisk is emphasis
 								const n_id = this.emit_open_pending(
-									NodeKind.strong_emphasis,
+									this.gfm ? NodeKind.emphasis : NodeKind.strong_emphasis,
 									this.cursor,
 									current_node
 								);
@@ -7985,6 +8218,11 @@ export class PFMParser {
 						case UNDERSCORE: {
 							// need to see the next char for flanking check
 							if (!this.finished && this.cursor + 1 >= length) break main_loop;
+							if (this.gfm) {
+								const pair = this.gfm_pair(UNDERSCORE, current_node);
+								if (pair < 0) break main_loop;
+								if (pair > 0) continue;
+							}
 							// same as the asterisk case
 							if (
 								this.states[this.states.length - 2] === StateKind.emphasis &&
@@ -8053,6 +8291,7 @@ export class PFMParser {
 							const tilde_parent = this.states[this.states.length - 2];
 							if (
 								(tilde_parent === StateKind.strikethrough &&
+									this.pair_mark(current_node) === TILDE &&
 									char_code_at.call(source, this.cursor + 1 - base) === TILDE &&
 									this.prev_class() & (CharMask.word | CharMask.punctuation) &&
 									classify(char_code_at.call(source, this.cursor + 2 - base)) &
@@ -8083,6 +8322,7 @@ export class PFMParser {
 								this.chomp(2);
 							} else if (
 								// subscript: single ~ with next char word/punctuation
+								!this.gfm &&
 								char_code_at.call(source, this.cursor + 1 - base) !== TILDE &&
 								this.next_class() & (CharMask.word | CharMask.punctuation)
 							) {
@@ -8112,6 +8352,10 @@ export class PFMParser {
 						case CARET: {
 							// superscript: ^ opens if next char is word/punctuation
 							// (no left-flanking constraint - x^2^ is valid)
+							if (this.gfm) {
+								this.literal_char(current_node);
+								continue;
+							}
 							if (!this.finished && this.cursor + 1 >= length) break main_loop;
 							// same as the asterisk case
 							if (
@@ -8348,6 +8592,23 @@ export class PFMParser {
 							// a tag, a comment or an autolink in a table cell or a heading ends on its line
 							const lined = this.in_table || this.in_heading;
 							const row = lined ? this.row_end() : -1;
+							// html off: only an autolink is read, which has no whitespace, the rest is text
+							if (this.no_html) {
+								const uri = this.try_parse_uri_autolink(this.cursor + 1);
+								if (uri === -1) {
+									let q = this.cursor + 1;
+									let ch = char_code_at.call(source, q - base);
+									while (
+										q < length &&
+										(classify(ch) & CharMask.whitespace) === 0
+									)
+										ch = char_code_at.call(source, ++q - base);
+									if (q >= length && !this.finished && row === -1)
+										break main_loop;
+									this.literal_char(current_node);
+									continue;
+								}
+							}
 							// in incremental mode, stall if the tag might be incomplete
 							if (
 								row === -1 &&
@@ -8515,6 +8776,10 @@ export class PFMParser {
 						}
 
 						case OPEN_BRACE: {
+							if (this.gfm) {
+								this.literal_char(current_node);
+								continue;
+							}
 							// in incremental mode, stall if we can't see the closing brace
 							let expr_end: number;
 							if (!this.finished) {
@@ -8638,6 +8903,10 @@ export class PFMParser {
 						}
 
 						case COLON: {
+							if (this.gfm) {
+								this.literal_char(current_node);
+								continue;
+							}
 							// inline directive: :name[content]
 							// need at least :x[ where x is a letter
 							if (!this.finished && this.cursor + 2 >= length) {
@@ -8705,7 +8974,7 @@ export class PFMParser {
 							// transparent intraword delimiter - provides flanking
 							// context for _ and * without producing output.
 							// fan|_tas_|tic -> fan<em>tas</em>tic
-							if (!this.in_table) {
+							if (!this.in_table && !this.gfm) {
 								const marker = this.pipe_marker(this.cursor);
 								if (marker === -1) break main_loop;
 								if (marker === 1) {
@@ -9496,7 +9765,12 @@ export class PFMParser {
 				? !this.fence_open(parent)
 				: this.frames.length !== 0 || !this.fence_whole(parent)
 		) {
-			if (this.finished && this.span_para(parent)) return;
+			if (
+				this.fence_mark === BACKTICK &&
+				this.finished &&
+				this.span_para(parent)
+			)
+				return;
 			this.states.push(StateKind.code_fence_start);
 			this.extra = 0;
 		}
@@ -9599,18 +9873,19 @@ export class PFMParser {
 		const source = this.source;
 		const base = this.source_base;
 		const length = this.source_end;
+		const mark = this.fence_mark;
 		const start = this.cursor;
 		let p0 = start + 1;
-		while (p0 < length && char_code_at.call(source, p0 - base) === BACKTICK)
-			p0++;
+		while (p0 < length && char_code_at.call(source, p0 - base) === mark) p0++;
 		const fence_len = p0 - start;
-		if (fence_len < 3) return false;
+		if (fence_len < this.fence_min) return false;
 		const nl_rel = string_index_of.call(source, '\n', p0 - base);
 		if (nl_rel === -1) return false;
 		const info_end = nl_rel + base;
 		if (info_end + 1 >= length) return false;
 		const out = this.out;
 		const cf_id = this.emit_open(NodeKind.code_fence, start, parent);
+		if (mark === DOLLAR) this.out.attr(cf_id, 'info', 'math');
 		this.node_stack.push(cf_id);
 		this.extra = fence_len;
 		this.info_start_pos = p0;
@@ -9623,7 +9898,11 @@ export class PFMParser {
 		// the close scan of _run_code_fence_content, a close with a visible lf takes the whole fence here,
 		// else the content state resumes at the line the scan stopped on
 		for (;;) {
-			const rel = string_index_of.call(source, '`', line - base);
+			const rel = string_index_of.call(
+				source,
+				this.fence_mark_str,
+				line - base
+			);
 			if (rel === -1) break;
 			const bt = rel + base;
 			if (bt > line) {
@@ -9637,7 +9916,7 @@ export class PFMParser {
 				lp++;
 			}
 			if (lp === bt) {
-				while (lp < length && char_code_at.call(source, lp - base) === BACKTICK)
+				while (lp < length && char_code_at.call(source, lp - base) === mark)
 					lp++;
 				if (lp - bt >= fence_len) {
 					if (
@@ -9683,12 +9962,12 @@ export class PFMParser {
 		const source = this.source;
 		const base = this.source_base;
 		const length = this.source_end;
+		const mark = this.fence_mark;
 		const start = this.cursor;
 		let p0 = start + 1;
-		while (p0 < length && char_code_at.call(source, p0 - base) === BACKTICK)
-			p0++;
+		while (p0 < length && char_code_at.call(source, p0 - base) === mark) p0++;
 		const fence_len = p0 - start;
-		if (fence_len < 3) return false;
+		if (fence_len < this.fence_min) return false;
 		const nl_rel = string_index_of.call(source, '\n', p0 - base);
 		if (nl_rel === -1) return false;
 		const info_end = nl_rel + base;
@@ -9696,6 +9975,7 @@ export class PFMParser {
 
 		const out = this.out;
 		const cf_id = this.emit_open(NodeKind.code_fence, start, parent);
+		if (mark === DOLLAR) this.out.attr(cf_id, 'info', 'math');
 		this.node_stack.push(cf_id);
 		this.extra = fence_len;
 		this.info_start_pos = p0;
@@ -9708,7 +9988,11 @@ export class PFMParser {
 		// same closing fence scan as _run_code_fence_content
 		let found_index = -1;
 		for (;;) {
-			const rel = string_index_of.call(source, '`', line - base);
+			const rel = string_index_of.call(
+				source,
+				this.fence_mark_str,
+				line - base
+			);
 			if (rel === -1) break;
 			const bt = rel + base;
 			if (bt > line) {
@@ -9722,7 +10006,7 @@ export class PFMParser {
 				lp++;
 			}
 			if (lp === bt) {
-				while (lp < length && char_code_at.call(source, lp - base) === BACKTICK)
+				while (lp < length && char_code_at.call(source, lp - base) === mark)
 					lp++;
 				if (lp - bt >= fence_len && this.fence_close_end(lp) >= 0) {
 					found_index = bt;
@@ -9747,7 +10031,7 @@ export class PFMParser {
 		this.fence_code(cf_id, info_end + 1, line - 1);
 		out.set_value_end(cf_id, line - 1);
 		let end = found_index;
-		while (end < length && char_code_at.call(source, end - base) === BACKTICK)
+		while (end < length && char_code_at.call(source, end - base) === mark)
 			end++;
 		const ch = end < length ? char_code_at.call(source, end - base) : -1;
 		if (ch === -1 || ch === LINEFEED) {
@@ -9770,11 +10054,12 @@ export class PFMParser {
 		const source = this.source;
 		const base = this.source_base;
 		const length = this.source_end;
-		if (code === BACKTICK) {
+		const mark = this.fence_mark;
+		if (code === mark) {
 			this.extra += 1;
 			this.cursor++;
 			return false;
-		} else if (this.extra >= 3) {
+		} else if (this.extra >= this.fence_min) {
 			this.states.pop();
 			this.states.push(StateKind.code_fence_info);
 			const cf_id = this.emit_open(
@@ -9783,6 +10068,7 @@ export class PFMParser {
 				current_node
 			);
 			this.node_stack.push(cf_id);
+			if (mark === DOLLAR) this.out.attr(cf_id, 'info', 'math');
 
 			this.info_start_pos = this.cursor;
 
@@ -9810,6 +10096,7 @@ export class PFMParser {
 		const source = this.source;
 		const base = this.source_base;
 		const length = this.source_end;
+		const mark = this.fence_mark;
 		const cold = this.cold;
 		const frames = this.frames.length;
 		const fence_len = this.extra;
@@ -9841,7 +10128,7 @@ export class PFMParser {
 				ch = char_code_at.call(source, ++p - base);
 			}
 			const run = p;
-			while (ch === BACKTICK) ch = char_code_at.call(source, ++p - base);
+			while (ch === mark) ch = char_code_at.call(source, ++p - base);
 			const lf = string_index_of.call(source, '\n', p - base);
 			if (lf === -1 && !this.finished) {
 				return this.fence_stall(line, text);
@@ -9951,9 +10238,12 @@ export class PFMParser {
 
 	private _run_code_fence_content(current_node: number): boolean {
 		if (this.frames.length !== 0) return this.framed_fence_lines(current_node);
+		if (this.fence_mark === DOLLAR)
+			return this.math_block_content(current_node);
 		const source = this.source;
 		const base = this.source_base;
 		const length = this.source_end;
+		const mark = this.fence_mark;
 		// scan line-by-line for closing fence: a line with only
 		// optional whitespace followed by >= extra backticks.
 		// resume at fence_scan, a line is ruled out only once its backtick run ends inside the buffer
@@ -9963,7 +10253,11 @@ export class PFMParser {
 		let found_index = -1;
 
 		for (;;) {
-			const rel = string_index_of.call(source, '`', line - base);
+			const rel = string_index_of.call(
+				source,
+				this.fence_mark_str,
+				line - base
+			);
 			if (rel === -1) {
 				// no candidate left, resume at the start of the last line
 				const lf = string_last_index_of.call(source, '\n', length - 1 - base);
@@ -9982,7 +10276,7 @@ export class PFMParser {
 				lp++;
 			}
 			if (lp === bt) {
-				while (lp < length && char_code_at.call(source, lp - base) === BACKTICK)
+				while (lp < length && char_code_at.call(source, lp - base) === mark)
 					lp++;
 				if (lp - bt >= fence_len) {
 					const close = this.fence_close_end(lp);
@@ -10007,12 +10301,13 @@ export class PFMParser {
 				this.fence_scan = line;
 				// an indented fence keeps its lines in the window to take the indent off at its close
 				if (
+					mark === BACKTICK &&
 					this.cold.fence_indent === 0 &&
 					this.can_trim(this.node_stack.length - 1)
 				) {
 					this.trim_point = line;
 					this.wait_kind = WAIT_FENCE;
-				} else this.wait_for('`'); // kept html lines stay, chunks wait whole for a backtick
+				} else this.wait_for(this.fence_mark_str); // kept html lines stay, chunks wait whole for a backtick
 				return true;
 			}
 			this.fence_code(current_node, this.cursor, length);
@@ -10026,10 +10321,7 @@ export class PFMParser {
 
 		// count actual backticks at found_index for chomp
 		let bt_end = found_index;
-		while (
-			bt_end < length &&
-			char_code_at.call(source, bt_end - base) === BACKTICK
-		)
+		while (bt_end < length && char_code_at.call(source, bt_end - base) === mark)
 			bt_end++;
 
 		this.states.pop();
@@ -10129,6 +10421,7 @@ export class PFMParser {
 		const source = this.source;
 		const base = this.source_base;
 		const length = this.source_end;
+		const mark = this.fence_mark;
 		if (this.cursor >= length && !this.finished) return true;
 		if (this.cursor >= length || code === LINEFEED) {
 			this.emit_close(current_node, this.cursor);
@@ -10139,7 +10432,7 @@ export class PFMParser {
 			if (this.cursor < length && this.frames.length === 0) this.cursor++;
 			return false;
 		}
-		if (code === BACKTICK) {
+		if (code === mark) {
 			this.cursor++;
 			return false;
 		}
@@ -10185,6 +10478,7 @@ export class PFMParser {
 			// no empty emphasis: if the node has no children, revoke it.
 			if (!this.emphasis_has_content) {
 				if (
+					!this.gfm &&
 					this.open_inner_doubled(n_id, NodeKind.emphasis, StateKind.emphasis)
 				)
 					return false;
@@ -10221,6 +10515,10 @@ export class PFMParser {
 		const source = this.source;
 		const base = this.source_base;
 		const length = this.source_end;
+		// with gfm a strong runs here too, between two asterisks or two underscores
+		const mark = this.gfm
+			? this.pair_mark(this.node_stack[this.node_stack.length - 1])
+			: TILDE;
 		// inline pops at a pipe or linefeed in a table cell, pushing it again would ping pong
 		if (this.in_table && (code === PIPE || code === LINEFEED)) {
 			this.unwind_inline_for_table();
@@ -10232,21 +10530,23 @@ export class PFMParser {
 		}
 		// feed mode, the char after one or two tildes decides
 		if (
-			code === TILDE &&
+			code === mark &&
 			!this.finished &&
 			(this.cursor + 1 >= length ||
 				(this.cursor + 2 >= length &&
-					char_code_at.call(source, this.cursor + 1 - base) === TILDE))
+					char_code_at.call(source, this.cursor + 1 - base) === mark))
 		) {
 			return true;
 		}
 		// close: ~~ with right-flanking
 		if (
-			code === TILDE &&
-			char_code_at.call(source, this.cursor + 1 - base) === TILDE &&
-			this.prev_class() & (CharMask.word | CharMask.punctuation) &&
-			classify(char_code_at.call(source, this.cursor + 2 - base)) &
-				(CharMask.whitespace | CharMask.punctuation)
+			code === mark &&
+			char_code_at.call(source, this.cursor + 1 - base) === mark &&
+			this.pair_closes(
+				mark,
+				this.prev_class(),
+				classify(char_code_at.call(source, this.cursor + 2 - base))
+			)
 		) {
 			const n_id = this.node_stack[this.node_stack.length - 1];
 
@@ -10256,10 +10556,11 @@ export class PFMParser {
 				if (!(this.after_tildes_class() & CharMask.whitespace)) {
 					this.states.push(StateKind.inline);
 					const inner = this.emit_open_pending(
-						NodeKind.strikethrough,
+						this.kind_of(n_id),
 						this.cursor,
 						n_id
 					);
+					if (mark === UNDERSCORE) this.id_info[inner] |= ID_UNDERSCORE;
 					this.out.set_value_start(inner, this.cursor + 2);
 					this.node_stack.push(inner);
 					this.states.push(StateKind.strikethrough);
@@ -10767,6 +11068,20 @@ export class PFMParser {
 		if (key === '') return false;
 		const refs = this.ref_map;
 		const def = refs.size === 0 ? undefined : refs.get(key);
+		if (def === undefined && this.gfm) {
+			// gfm: a reference is one only by a definition, an image waits for none
+			if (this.kind_of(node) === NodeKind.image) return false;
+			// the link waits for a definition further down, and holds what was written after its text until then
+			this.out.attr(
+				node,
+				'data-reference',
+				string_slice.call(
+					this.source,
+					this.cursor - this.source_base,
+					end - this.source_base
+				)
+			);
+		}
 		if (def !== undefined) {
 			const is_image = this.kind_of(node) === NodeKind.image;
 			this.out.attr(node, is_image ? 'src' : 'href', def.url);
@@ -10801,6 +11116,115 @@ export class PFMParser {
 		return (
 			this.is_blank_line_after(this.cursor) || this.para_line(this.cursor) === 1
 		);
+	}
+
+	/**
+	 * gfm: three tildes open a fence, and a line of only `$$` opens a block of math
+	 * @returns 1 for a fence at pos, 0 for none, -1 while a feed has not shown enough of the line
+	 */
+	private gfm_fence(mark: number, pos: number): number {
+		const source = this.source;
+		const base = this.source_base;
+		const length = this.source_end;
+		let p = pos + 1;
+		if (mark === DOLLAR && this.no_math) return 0;
+		while (p < length && char_code_at.call(source, p - base) === mark) p++;
+		if (mark === TILDE) {
+			if (p - pos >= 3) return 1;
+			return p < length || this.finished ? 0 : -1;
+		}
+		if (p - pos !== 2)
+			return p < length || this.finished || p - pos > 2 ? 0 : -1;
+		// the formula may start on this line, two more dollars on it make it inline math
+		const lf = string_index_of.call(source, '\n', p - base);
+		if (lf === -1 && !this.finished) return -1;
+		const end = lf === -1 ? length : lf + base;
+		const close = string_index_of.call(source, '$$', p - base);
+		return close !== -1 && close + base < end ? 0 : 1;
+	}
+
+	/** gfm: opens the block of math at the cursor, a fence whose formula may start on the line of its dollars */
+	private open_math_block(parent: number): void {
+		const source = this.source;
+		const base = this.source_base;
+		const length = this.source_end;
+		const start = this.cursor;
+		const p0 = start + 2;
+		let text = p0;
+		let ch = char_code_at.call(source, text - base);
+		while (text < length && (ch === SPACE || ch === TAB))
+			ch = char_code_at.call(source, ++text - base);
+		const lf = string_index_of.call(source, '\n', text - base);
+		const next = lf === -1 ? length : lf + base + 1;
+		const value_start = text >= length || ch === LINEFEED ? next : text;
+		const out = this.out;
+		this.cold.fence_indent = 0;
+		const cf_id = this.emit_open(NodeKind.code_fence, start, parent);
+		out.attr(cf_id, 'info', 'math');
+		this.node_stack.push(cf_id);
+		this.extra = 2;
+		this.info_start_pos = p0;
+		this.info_end_pos = p0;
+		out.attr(cf_id, 'info_start', p0);
+		out.attr(cf_id, 'info_end', p0);
+		out.set_value_start(cf_id, value_start);
+		this.class_floor = -1;
+		this.states.push(StateKind.code_fence_content);
+		this.fence_scan = next;
+		this.cursor = value_start;
+	}
+
+	/**
+	 * the formula of a block of math, it ends at two dollars that end a line, alone on it or after the last of the formula
+	 * @returns true while a feed has not shown the closing line
+	 */
+	private math_block_content(current_node: number): boolean {
+		const source = this.source;
+		const base = this.source_base;
+		const length = this.source_end;
+		const value_start = this.cursor;
+		let line = this.fence_scan;
+		for (;;) {
+			const lf = string_index_of.call(source, '\n', line - base);
+			if (lf === -1 && !this.finished) break;
+			const end = lf === -1 ? length : lf + base;
+			let e = end;
+			let ch = char_code_at.call(source, e - 1 - base);
+			while (e > line && (ch === SPACE || ch === TAB))
+				ch = char_code_at.call(source, --e - 1 - base);
+			if (
+				e - line >= 2 &&
+				ch === DOLLAR &&
+				char_code_at.call(source, e - 2 - base) === DOLLAR &&
+				(e - 2 === line || char_code_at.call(source, e - 3 - base) !== DOLLAR)
+			) {
+				let value_end = e - 2;
+				ch = char_code_at.call(source, value_end - 1 - base);
+				while (value_end > line && (ch === SPACE || ch === TAB))
+					ch = char_code_at.call(source, --value_end - 1 - base);
+				// two dollars alone on their line, the formula ends before the linefeed
+				if (value_end === line) value_end = line - 1;
+				if (value_end < value_start) value_end = value_start;
+				this.states.pop();
+				this.states.push(StateKind.code_fence_text_end);
+				this.fence_code(current_node, value_start, value_end);
+				this.out.set_value_end(current_node, value_end);
+				this.chomp(e, true);
+				return false;
+			}
+			if (lf === -1) break;
+			line = end + 1;
+		}
+		if (!this.finished) {
+			this.fence_scan = line;
+			return true;
+		}
+		this.fence_code(current_node, value_start, length);
+		this.out.set_value_end(current_node, length);
+		this.states.pop();
+		this.states.push(StateKind.code_fence_text_end);
+		this.chomp(length, true);
+		return false;
 	}
 
 	private is_fence_start(pos: number): boolean {
@@ -11770,8 +12194,26 @@ export class PFMParser {
 
 			case BACKTICK:
 				if (probe) return this.is_fence_start(pos) ? 1 : 0;
+				this.fence_mark = BACKTICK;
+				this.fence_mark_str = '`';
+				this.fence_min = 3;
 				this.start_fence(current_node);
 				return 1;
+
+			case TILDE:
+			case DOLLAR: {
+				if (!this.gfm) return 0;
+				const fence = this.gfm_fence(code, pos);
+				if (probe) return fence === 1 ? 1 : 0;
+				if (fence !== 1) return fence;
+				this.fence_mark = code;
+				this.fence_mark_str = code === TILDE ? '~' : '$';
+				this.fence_min = code === TILDE ? 3 : 2;
+				if (code === DOLLAR && this.frames.length === 0)
+					this.open_math_block(current_node);
+				else this.start_fence(current_node);
+				return 1;
+			}
 
 			case CLOSE_ANGLE_BRACKET: {
 				if (probe) return 1;
@@ -11791,6 +12233,7 @@ export class PFMParser {
 			}
 
 			case OPEN_ANGLE_BRACKET: {
+				if (this.no_html) return 0;
 				if (probe) return this.tag_interrupts(pos) ? 1 : 0;
 				if (
 					!this.finished &&
@@ -11883,6 +12326,7 @@ export class PFMParser {
 			}
 
 			case OPEN_BRACE: {
+				if (this.gfm) return 0;
 				if (probe) {
 					// a branch or close token of an open block, or a block token
 					const next = char_code_at.call(source, pos + 1 - base);
@@ -11937,6 +12381,7 @@ export class PFMParser {
 			}
 
 			case COLON: {
+				if (this.gfm) return 0;
 				// two colons open a directive or close one
 				if (probe)
 					return char_code_at.call(source, pos + 1 - base) === COLON ? 1 : 0;
