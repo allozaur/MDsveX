@@ -14,8 +14,25 @@ export interface SyntaxOptions {
 	unwrap_images?: boolean;
 }
 
+/** the markdown a document is written in */
+export type MarkdownFlavor = 'pfm' | 'gfm';
+
 /** the options of the parser itself, a compiled file reads SyntaxOptions only */
 export interface ParserSyntaxOptions extends SyntaxOptions {
+	/**
+	 * `'pfm'`, the default, reads Penguin-Flavoured Markdown
+	 *
+	 * `'gfm'` reads text that was written as GitHub Flavored Markdown, such as
+	 * what a language model writes: `*a*` and `_a_` are emphasis, `**a**` and
+	 * `__a__` are strong, an asterisk may open and close inside a word, `$x$`
+	 * and a block between two lines of `$$` are math, three tildes open a
+	 * fence, a reference is a link only after its definition, and `^`, a
+	 * single `~`, braces, a `|` beside a mark and `:name[text]` are text
+	 *
+	 * @example
+	 * **Note:** $2^{10}$ is ~1000, see {docs}
+	 */
+	flavor?: MarkdownFlavor;
 	/** `false` reads an HTML tag or comment as text, for a source that is not trusted, an autolink in angle brackets stays a link */
 	raw_html?: boolean;
 	/** `false` reads a dollar as text, so no math is made */

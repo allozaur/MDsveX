@@ -27,6 +27,7 @@ import type {
 	DataChange,
 	DirectiveTable,
 	HeadingIds,
+	MarkdownFlavor,
 	ParsePlugin,
 	PluginData,
 } from '@mdsvex/parse';
@@ -54,6 +55,12 @@ const NONE = 0xffffffff;
 export interface RuntimeOptions extends HeadingOptions, SmartOptions {
 	plugins?: ParsePlugin[];
 	directive_handlers?: DirectiveTable[];
+	/**
+	 * the markdown the document is written in, `'pfm'` by default, `'gfm'` for
+	 * text that was written as GitHub Flavored Markdown, such as what a
+	 * language model writes
+	 */
+	flavor?: MarkdownFlavor;
 	/** `false` reads an HTML tag or comment as text, for a source that is not trusted */
 	raw_html?: boolean;
 	/** `false` reads a dollar as text, so no math is made */
@@ -133,6 +140,7 @@ class Document {
 			);
 		}
 		this.parser = new PFMParser(this.tree, undefined, {
+			flavor: options.flavor,
 			raw_html: options.raw_html,
 			math_syntax: options.math_syntax,
 		});
@@ -586,6 +594,7 @@ export class MarkdownStream {
 			same(options.directive_handlers, last.directive_handlers) &&
 			same(options.heading_ids, last.heading_ids) &&
 			same(options.smart_punctuation, last.smart_punctuation) &&
+			(options.flavor === 'gfm') === (last.flavor === 'gfm') &&
 			(options.raw_html === false) === (last.raw_html === false) &&
 			(options.math_syntax === false) === (last.math_syntax === false)
 		)
