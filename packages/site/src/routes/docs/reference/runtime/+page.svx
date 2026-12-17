@@ -28,6 +28,10 @@ Every entry takes these, each with the shape the option of the same name has for
 | [`smart_punctuation`](/docs/reference/options#smart_punctuation) | `boolean \| { quotes, dashes, ellipses }` | off |
 | `plugins` | `ParsePlugin[]` | none |
 | `directive_handlers` | `DirectiveTable[]` | none |
+| `raw_html` | `boolean` | on |
+| `math_syntax` | `boolean` | on |
+
+`raw_html: false` reads an HTML tag or comment as text, for a source that is not trusted. An autolink in angle brackets stays a link. `math_syntax: false` reads a dollar as text.
 
 `render_html`, `render_html_async` and `HtmlStream` take two more, which the component takes as props:
 
@@ -61,7 +65,7 @@ Every entry takes these, each with the shape the option of the same name has for
 | `directives` | `Record<string, Component>` | none |
 | [`component_mode`](/docs/reference/options#component_mode) | `'markdown' \| 'all'` | `'all'` |
 | `highlight`, `math` | as the options above | none |
-| `heading_ids`, `smart_punctuation`, `plugins`, `directive_handlers` | as the options above | none |
+| `heading_ids`, `smart_punctuation`, `plugins`, `directive_handlers`, `raw_html`, `math_syntax` | as the options above | none |
 
 :::notes
 - **`source`** as a string is the whole document, or with `streaming` what has arrived of it. An async iterable gives its pieces and is read once.

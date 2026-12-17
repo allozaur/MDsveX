@@ -335,7 +335,7 @@ function info_of(
 	if (!info && meta != null) {
 		const a = meta.info_start as number | undefined;
 		const b = meta.info_end as number | undefined;
-		if (a != null && b != null && b > a) info = source.slice(a, b);
+		if (a != null && b != null && b > a) info = source.slice(a, b).trimStart();
 	}
 	return info;
 }

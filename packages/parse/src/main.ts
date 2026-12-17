@@ -32,7 +32,7 @@ import {
 	COMMA,
 } from './constants.js';
 
-import type { ParseOptions, SyntaxOptions } from './types.js';
+import type { ParseOptions, ParserSyntaxOptions } from './types.js';
 import type {
 	PluginData,
 	PluginDocument,
@@ -55,7 +55,12 @@ import { TreeBuilder } from './tree_builder.js';
 import { PluginDispatcher, has_directive_handlers } from './plugin_dispatch.js';
 import { SourceTextSource } from './node_view.js';
 import { is_unicode_punctuation } from './unicode_punctuation.js';
-export type { ParseOptions, ParseResult, SyntaxOptions } from './types.js';
+export type {
+	ParseOptions,
+	ParseResult,
+	ParserSyntaxOptions,
+	SyntaxOptions,
+} from './types.js';
 export type {
 	ParsePlugin,
 	PluginContext,
@@ -1296,8 +1301,16 @@ export class PFMParser {
 
 	// syntax options, set_options writes every one
 	private unwrap_images: boolean = false;
+	// html off: a tag is text, math off: a dollar is text
+	private no_html: boolean = false;
+	private no_math: boolean = false;
+	private filled: number[] | null = null;
 
-	constructor(emitter: Emitter, tab_size: number = 2, options?: SyntaxOptions) {
+	constructor(
+		emitter: Emitter,
+		tab_size: number = 2,
+		options?: ParserSyntaxOptions
+	) {
 		this.out = emitter;
 		this.errors = EMPTY_ERRORS;
 		this.tab_size = tab_size;
@@ -1306,9 +1319,11 @@ export class PFMParser {
 	}
 
 	/** the syntax options for the documents that follow, one left out is off again */
-	set_options(options?: SyntaxOptions): void {
+	set_options(options?: ParserSyntaxOptions): void {
 		this.unwrap_images =
 			options !== undefined && options.unwrap_images === true;
+		this.no_html = options !== undefined && options.raw_html === false;
+		this.no_math = options !== undefined && options.math_syntax === false;
 	}
 
 	/**
@@ -1973,6 +1988,7 @@ export class PFMParser {
 		if (this.wait_chunks.length !== 0) this.wait_chunks.length = 0;
 		if (this.ref_map.size !== 0) this.ref_map.clear();
 		this.ref_waiting = null;
+		this.filled = null;
 		if (this.html_tag_stack.length !== 0) this.html_tag_stack = [];
 		this.svelte_block_tag = '';
 		if (this.svelte_block_stack.length !== 0)
@@ -2075,6 +2091,7 @@ export class PFMParser {
 		this.imports_allowed = true;
 		if (this.ref_map.size !== 0) this.ref_map.clear();
 		this.ref_waiting = null;
+		this.filled = null;
 		this.link_text_start = 0;
 		if (this.directive_colon_counts.length !== 0) {
 			this.directive_colon_counts = NO_STACK;
@@ -2635,6 +2652,7 @@ export class PFMParser {
 		const base = this.source_base;
 		const length = this.source_end;
 		let p = pos + 1;
+		if (this.no_math) return 0;
 		if (p >= length) return this.finished ? 0 : -1;
 		if (char_code_at.call(source, p - base) !== BACKTICK) return 0;
 		let ticks = 1;
@@ -3635,6 +3653,15 @@ export class PFMParser {
 			return CharMask.whitespace;
 		}
 		return classify(code);
+	}
+
+	/** the char at the cursor is text, where the parser would read a mark or a tag */
+	private literal_char(current_node: number, count: number = 1): void {
+		const t_id = this.emit_open(NodeKind.text, this.cursor, current_node);
+		this.out.set_value_start(t_id, this.cursor);
+		this.node_stack.push(t_id);
+		this.states.push(StateKind.text);
+		this.cursor += count;
 	}
 
 	private next_class(): number {
@@ -6915,6 +6942,16 @@ export class PFMParser {
 		return p;
 	}
 
+	/**
+	 * the references a definition filled since the last call, null for none
+	 * a block that was drawn before its definition came holds one and has to be drawn again
+	 */
+	take_filled_references(): number[] | null {
+		const filled = this.filled;
+		this.filled = null;
+		return filled;
+	}
+
 	/** the references that were read before this definition get its url and title */
 	private fill_references(
 		waiting: Map<string, number[]>,
@@ -6928,6 +6965,8 @@ export class PFMParser {
 		if (waiting.size === 0) this.ref_waiting = null;
 		for (let i = 0; i < ids.length; i++) {
 			const id = ids[i];
+			if (this.filled === null) this.filled = [id];
+			else this.filled.push(id);
 			this.out.attr(
 				id,
 				this.kind_of(id) === NodeKind.image ? 'src' : 'href',
@@ -8348,6 +8387,23 @@ export class PFMParser {
 							// a tag, a comment or an autolink in a table cell or a heading ends on its line
 							const lined = this.in_table || this.in_heading;
 							const row = lined ? this.row_end() : -1;
+							// html off: only an autolink is read, which has no whitespace, the rest is text
+							if (this.no_html) {
+								const uri = this.try_parse_uri_autolink(this.cursor + 1);
+								if (uri === -1) {
+									let q = this.cursor + 1;
+									let ch = char_code_at.call(source, q - base);
+									while (
+										q < length &&
+										(classify(ch) & CharMask.whitespace) === 0
+									)
+										ch = char_code_at.call(source, ++q - base);
+									if (q >= length && !this.finished && row === -1)
+										break main_loop;
+									this.literal_char(current_node);
+									continue;
+								}
+							}
 							// in incremental mode, stall if the tag might be incomplete
 							if (
 								row === -1 &&
@@ -11791,6 +11847,7 @@ export class PFMParser {
 			}
 
 			case OPEN_ANGLE_BRACKET: {
+				if (this.no_html) return 0;
 				if (probe) return this.tag_interrupts(pos) ? 1 : 0;
 				if (
 					!this.finished &&

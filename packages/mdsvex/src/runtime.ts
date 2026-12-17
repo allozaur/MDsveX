@@ -54,6 +54,10 @@ const NONE = 0xffffffff;
 export interface RuntimeOptions extends HeadingOptions, SmartOptions {
 	plugins?: ParsePlugin[];
 	directive_handlers?: DirectiveTable[];
+	/** `false` reads an HTML tag or comment as text, for a source that is not trusted */
+	raw_html?: boolean;
+	/** `false` reads a dollar as text, so no math is made */
+	math_syntax?: boolean;
 }
 
 /** what html is rendered with, highlight and math take what those of compile take */
@@ -128,7 +132,10 @@ class Document {
 				})
 			);
 		}
-		this.parser = new PFMParser(this.tree);
+		this.parser = new PFMParser(this.tree, undefined, {
+			raw_html: options.raw_html,
+			math_syntax: options.math_syntax,
+		});
 		this.parser.init();
 	}
 
@@ -159,6 +166,7 @@ class Document {
 		this.text.set_source(source);
 		if (this.headings !== null) this.headings.extend(source);
 		this.parser.feed(text);
+		this.redraw_filled();
 		this.patch();
 	}
 
@@ -177,6 +185,7 @@ class Document {
 		this.ended = true;
 		this.tree.hide_open_text();
 		this.parser.finish();
+		this.redraw_filled();
 		const buf = this.buffer;
 		if (this.headings !== null) this.headings.finish(buf);
 		const dispatcher = this.dispatcher;
@@ -192,6 +201,12 @@ class Document {
 	stop(): void {
 		for (const stop of this.stops) stop();
 		this.stops.length = 0;
+	}
+
+	/** a reference whose definition came after its block was drawn, the block is drawn again */
+	private redraw_filled(): void {
+		const filled = this.parser.take_filled_references();
+		if (filled !== null) this.renderer.invalidate(this.buffer, filled);
 	}
 
 	/** applies the deferred tasks that are ready, true when one patched a node */
@@ -570,7 +585,9 @@ export class MarkdownStream {
 			same(options.plugins, last.plugins) &&
 			same(options.directive_handlers, last.directive_handlers) &&
 			same(options.heading_ids, last.heading_ids) &&
-			same(options.smart_punctuation, last.smart_punctuation)
+			same(options.smart_punctuation, last.smart_punctuation) &&
+			(options.raw_html === false) === (last.raw_html === false) &&
+			(options.math_syntax === false) === (last.math_syntax === false)
 		)
 			return;
 		const { source, ended } = this.doc;

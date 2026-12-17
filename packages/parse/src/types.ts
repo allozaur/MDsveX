@@ -14,8 +14,16 @@ export interface SyntaxOptions {
 	unwrap_images?: boolean;
 }
 
+/** the options of the parser itself, a compiled file reads SyntaxOptions only */
+export interface ParserSyntaxOptions extends SyntaxOptions {
+	/** `false` reads an HTML tag or comment as text, for a source that is not trusted, an autolink in angle brackets stays a link */
+	raw_html?: boolean;
+	/** `false` reads a dollar as text, so no math is made */
+	math_syntax?: boolean;
+}
+
 /** options for controlling the markdown parser. */
-export interface ParseOptions extends SyntaxOptions {
+export interface ParseOptions extends ParserSyntaxOptions {
 	token_capacity?: number;
 	error_capacity?: number;
 
