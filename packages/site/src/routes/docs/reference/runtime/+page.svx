@@ -37,7 +37,7 @@ Every entry takes these, each with the shape the option of the same name has for
 - `*a*` and `_a_` are emphasis, `**a**` and `__a__` are strong, and an asterisk may open and close inside a word.
 - `$x$` and `$$x$$` on one line are inline math, and the lines between two lines of `$$` are a block of math, whose formula may start on the line of the first `$$` and end on the line of the last. A `$` before a space or after one opens and closes nothing, a digit after a closing `$` keeps it text, and so does an amount of money, a number, a space and a word, so `$5 and $10` is text.
 - Three or more tildes open a code fence.
-- `[text][label]` is a link once its definition has come, before it or after it. Until then it is an `<a>` with no `href`, whose `data-reference` holds what was written after the text, `][label]`, so a page can show it as written. A stream draws its block again when the definition comes.
+- `[text][label]` is a link once its definition has come, before it or after it, and `![text][label]` an image. Until then it is an `<a>` with no `href` or an `<img>` with no `src`, whose `data-reference` holds what was written after the text, `][label]`, so a page can show it as written. A stream draws its block again when the definition comes.
 - `^`, a single `~`, braces and `:name[text]` are text.
 
 - `**Note:**text` is strong: two asterisks close an open strong after any char that is no whitespace.

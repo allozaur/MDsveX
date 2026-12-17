@@ -11069,9 +11069,7 @@ export class PFMParser {
 		const refs = this.ref_map;
 		const def = refs.size === 0 ? undefined : refs.get(key);
 		if (def === undefined && this.gfm) {
-			// gfm: a reference is one only by a definition, an image waits for none
-			if (this.kind_of(node) === NodeKind.image) return false;
-			// the link waits for a definition further down, and holds what was written after its text until then
+			// gfm: the link or image waits for a definition further down, and holds what was written after its text until then
 			this.out.attr(
 				node,
 				'data-reference',

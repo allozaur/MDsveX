@@ -281,7 +281,8 @@ describe('HtmlStream', () => {
 	});
 
 	test('gfm draws a block again when the definition of its reference comes', () => {
-		const source = 'see m[0][1] and [docs][d].\n\nmore\n\n[d]: https://x.y\n';
+		const source =
+			'see m[0][1] and [docs][d] ![pic][d].\n\nmore\n\n[d]: https://x.y\n';
 		const stream = new HtmlStream({ flavor: 'gfm' });
 		for (let i = 0; i < source.length; i += 5)
 			stream.write(source.slice(i, i + 5));
@@ -289,6 +290,9 @@ describe('HtmlStream', () => {
 		expect(first).toContain('<a data-reference="][1]">0</a>');
 		expect(first).toContain(
 			'<a href="https://x.y" data-reference="][d]">docs</a>'
+		);
+		expect(first).toContain(
+			'<img src="https://x.y" alt="pic" data-reference="][d]" />'
 		);
 		expect(stream.html).toBe(render_html(source, { flavor: 'gfm' }));
 	});

@@ -167,7 +167,7 @@ const CASES: [string, string][] = [
 	],
 	[
 		'[a][b] ![i][b]\n\n[b]: /u',
-		'paragraph(link("a") " " "![i" "]" "[b" "]") definition()',
+		'paragraph(link("a") " " image("i")) definition()',
 	],
 	// an amount of money ends the wait for a closing dollar
 	[
