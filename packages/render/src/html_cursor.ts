@@ -4773,7 +4773,7 @@ function fence_info(c: Cursor, meta: Record<string, unknown> | undefined) {
 		const info_start = meta?.info_start as number | undefined;
 		const info_end = meta?.info_end as number | undefined;
 		if (info_start != null && info_end != null)
-			info = c.slice(info_start, info_end);
+			info = c.slice(info_start, info_end).trimStart();
 	}
 	return info;
 }
@@ -6522,7 +6522,7 @@ function fence_info_from(
 		const info_start = meta?.info_start as number | undefined;
 		const info_end = meta?.info_end as number | undefined;
 		if (info_start != null && info_end != null)
-			info = c.slice(info_start, info_end);
+			info = c.slice(info_start, info_end).trimStart();
 	}
 	return info;
 }

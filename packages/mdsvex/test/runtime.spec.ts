@@ -247,6 +247,13 @@ describe('HtmlStream', () => {
 		expect(stream.html).toBe(render_html(source));
 	});
 
+	test('a fence takes its language after the spaces that follow its marks', () => {
+		expect(render_html('``` ruby x\na\n```\n')).toBe(
+			render_html('```ruby x\na\n```\n')
+		);
+		expect(render_html('```   ruby\na\n```\n')).toContain('language-ruby');
+	});
+
 	test('raw_html and math_syntax off read a tag and a dollar as text', () => {
 		const source = 'a <b>x</b> $`y`$\n';
 		const html = render_html(source, { raw_html: false, math_syntax: false });
