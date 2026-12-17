@@ -22,6 +22,8 @@
 		directive_handlers,
 		heading_ids,
 		smart_punctuation,
+		raw_html,
+		math_syntax,
 	}: {
 		/**
 		 * the document, a string is all of it, or with streaming what has
@@ -48,6 +50,10 @@
 		heading_ids?: RuntimeOptions['heading_ids'];
 		/** as the option of compile */
 		smart_punctuation?: RuntimeOptions['smart_punctuation'];
+		/** false reads an HTML tag as text */
+		raw_html?: boolean;
+		/** false reads a dollar as text */
+		math_syntax?: boolean;
 	} = $props();
 
 	const options = (): RuntimeOptions => ({
@@ -55,6 +61,8 @@
 		directive_handlers,
 		heading_ids,
 		smart_punctuation,
+		raw_html,
+		math_syntax,
 	});
 
 	const doc = new MarkdownStream(options());

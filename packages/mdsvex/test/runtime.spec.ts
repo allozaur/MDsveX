@@ -238,6 +238,26 @@ describe('HtmlStream', () => {
 			expect(held.join('')).toBe(doc.html);
 		});
 
+	test('draws a block again when the definition of its reference comes', () => {
+		const source = 'see [docs][d].\n\nmore\n\n[d]: https://x.y\n';
+		const stream = new HtmlStream();
+		for (let i = 0; i < source.length; i += 5)
+			stream.write(source.slice(i, i + 5));
+		expect(stream.end().blocks[0].html).toContain('href="https://x.y"');
+		expect(stream.html).toBe(render_html(source));
+	});
+
+	test('raw_html and math_syntax off read a tag and a dollar as text', () => {
+		const source = 'a <b>x</b> $`y`$\n';
+		const html = render_html(source, { raw_html: false, math_syntax: false });
+		expect(html).not.toContain('<b>');
+		expect(html).not.toContain('math');
+		const doc = new HtmlStream({ raw_html: false, math_syntax: false });
+		for (const char of source) doc.write(char);
+		doc.end();
+		expect(doc.html).toBe(html);
+	});
+
 	test('a write names only the blocks that changed, and draws the open line', () => {
 		const doc = new HtmlStream();
 		expect(doc.write('# One\n\nfirst ').changed).toEqual([0, 1]);
