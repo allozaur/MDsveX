@@ -28,8 +28,21 @@ Every entry takes these, each with the shape the option of the same name has for
 | [`smart_punctuation`](/docs/reference/options#smart_punctuation) | `boolean \| { quotes, dashes, ellipses }` | off |
 | `plugins` | `ParsePlugin[]` | none |
 | `directive_handlers` | `DirectiveTable[]` | none |
+| `flavor` | `'pfm' \| 'gfm'` | `'pfm'` |
 | `raw_html` | `boolean` | on |
 | `math_syntax` | `boolean` | on |
+
+`flavor: 'gfm'` is for text that was written as GitHub Flavored Markdown, such as what a language model writes:
+
+- `*a*` and `_a_` are emphasis, `**a**` and `__a__` are strong, and an asterisk may open and close inside a word.
+- `$x$` and `$$x$$` on one line are inline math, and the lines between two lines of `$$` are a block of math, whose formula may start on the line of the first `$$` and end on the line of the last. A `$` before a space or after one opens and closes nothing, a digit after a closing `$` keeps it text, and so does an amount of money, a number, a space and a word, so `$5 and $10` is text.
+- Three or more tildes open a code fence.
+- `[text][label]` is a link once its definition has come, before it or after it, and `![text][label]` an image. Until then it is an `<a>` with no `href` or an `<img>` with no `src`, whose `data-reference` holds what was written after the text, `][label]`, so a page can show it as written. A stream draws its block again when the definition comes.
+- `^`, a single `~`, braces and `:name[text]` are text.
+
+- `**Note:**text` is strong: two asterisks close an open strong after any char that is no whitespace.
+
+The other blocks are those of PFM. `compile` does not take it.
 
 `raw_html: false` reads an HTML tag or comment as text, for a source that is not trusted. An autolink in angle brackets stays a link. `math_syntax: false` reads a dollar as text.
 
@@ -65,7 +78,7 @@ Every entry takes these, each with the shape the option of the same name has for
 | `directives` | `Record<string, Component>` | none |
 | [`component_mode`](/docs/reference/options#component_mode) | `'markdown' \| 'all'` | `'all'` |
 | `highlight`, `math` | as the options above | none |
-| `heading_ids`, `smart_punctuation`, `plugins`, `directive_handlers`, `raw_html`, `math_syntax` | as the options above | none |
+| `heading_ids`, `smart_punctuation`, `plugins`, `directive_handlers`, `flavor`, `raw_html`, `math_syntax` | as the options above | none |
 
 :::notes
 - **`source`** as a string is the whole document, or with `streaming` what has arrived of it. An async iterable gives its pieces and is read once.
@@ -77,7 +90,7 @@ Every entry takes these, each with the shape the option of the same name has for
 :::edges
 - A string is drawn on the server. An async iterable is read in the browser only.
 - A string that does not start with the one before it starts the document again.
-- A change to `heading_ids`, `smart_punctuation`, `plugins` or `directive_handlers` parses the document again from the text it has. The other props draw again only what they affect.
+- A change to `heading_ids`, `smart_punctuation`, `plugins`, `directive_handlers` or `flavor` parses the document again from the text it has. The other props draw again only what they affect.
 :::
 ::::
 

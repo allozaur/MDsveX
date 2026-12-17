@@ -22,6 +22,7 @@
 		directive_handlers,
 		heading_ids,
 		smart_punctuation,
+		flavor,
 		raw_html,
 		math_syntax,
 	}: {
@@ -50,6 +51,8 @@
 		heading_ids?: RuntimeOptions['heading_ids'];
 		/** as the option of compile */
 		smart_punctuation?: RuntimeOptions['smart_punctuation'];
+		/** the markdown of the source, 'pfm' by default, 'gfm' for text written as GitHub Flavored Markdown */
+		flavor?: RuntimeOptions['flavor'];
 		/** false reads an HTML tag as text */
 		raw_html?: boolean;
 		/** false reads a dollar as text */
@@ -61,6 +64,7 @@
 		directive_handlers,
 		heading_ids,
 		smart_punctuation,
+		flavor,
 		raw_html,
 		math_syntax,
 	});

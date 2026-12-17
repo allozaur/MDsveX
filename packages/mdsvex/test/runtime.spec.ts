@@ -265,6 +265,49 @@ describe('HtmlStream', () => {
 		expect(doc.html).toBe(html);
 	});
 
+	test('gfm reads the marks as GitHub Flavored Markdown does, fed or whole', () => {
+		const source = '**Note:** 2^10 is *about* ~1000, see {docs}\n';
+		const html =
+			'<p><strong>Note:</strong> 2^10 is <em>about</em> ~1000, see {docs}</p>';
+		expect(render_html(source, { flavor: 'gfm' })).toBe(html);
+		for (const size of SIZES) {
+			const doc = new HtmlStream({ flavor: 'gfm' });
+			for (let i = 0; i < source.length; i += size)
+				doc.write(source.slice(i, i + size));
+			doc.end();
+			expect(doc.html).toBe(html);
+		}
+		expect(render_html('*a*\n')).toBe('<p><strong>a</strong></p>');
+	});
+
+	test('gfm draws a block again when the definition of its reference comes', () => {
+		const source =
+			'see m[0][1] and [docs][d] ![pic][d].\n\nmore\n\n[d]: https://x.y\n';
+		const stream = new HtmlStream({ flavor: 'gfm' });
+		for (let i = 0; i < source.length; i += 5)
+			stream.write(source.slice(i, i + 5));
+		const first = stream.end().blocks[0].html;
+		expect(first).toContain('<a data-reference="][1]">0</a>');
+		expect(first).toContain(
+			'<a href="https://x.y" data-reference="][d]">docs</a>'
+		);
+		expect(first).toContain(
+			'<img src="https://x.y" alt="pic" data-reference="][d]" />'
+		);
+		expect(stream.html).toBe(render_html(source, { flavor: 'gfm' }));
+	});
+
+	test('gfm math goes to the math renderer, inline and as a block', () => {
+		const source = 'so $x^2$ is\n\n$$\na = b\n$$\n';
+		const plain = render_html(source, { flavor: 'gfm' });
+		expect(plain).toContain('<code>x^2</code>');
+		expect(plain).toContain('language-math');
+		const html = render_html(source, { flavor: 'gfm', math });
+		expect(html).toBe(
+			render_html('so $`x^2`$ is\n\n```math\na = b\n```\n', { math })
+		);
+	});
+
 	test('a write names only the blocks that changed, and draws the open line', () => {
 		const doc = new HtmlStream();
 		expect(doc.write('# One\n\nfirst ').changed).toEqual([0, 1]);
